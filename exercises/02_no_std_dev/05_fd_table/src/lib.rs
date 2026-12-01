@@ -48,42 +48,50 @@ pub trait File: Send + Sync {
 
 /// File descriptor table
 pub struct FdTable {
-    // TODO: Design the internal structure
-    // Hint: use Vec<Option<Arc<dyn File>>>
-    //       the index is the fd number, None means the fd is closed or unallocated
+    /// 稀疏表：下标就是 fd 号，None 表示该 fd 已关闭或尚未分配
+    entries: Vec<Option<Arc<dyn File>>>,
 }
 
 impl FdTable {
     /// Create an empty fd table
     pub fn new() -> Self {
-        // TODO
-        todo!()
+        Self {
+            entries: Vec::new(),
+        }
     }
 
     /// Allocate a new fd, return the fd number.
     ///
     /// Prefers reusing the smallest closed fd number; if no free slot, appends to the end.
     pub fn alloc(&mut self, file: Arc<dyn File>) -> usize {
-        // TODO
-        todo!()
+        // 优先复用最小的空闲槽位，没有空闲的才在末尾追加
+        if let Some(fd) = self.entries.iter().position(|slot| slot.is_none()) {
+            self.entries[fd] = Some(file);
+            fd
+        } else {
+            self.entries.push(Some(file));
+            self.entries.len() - 1
+        }
     }
 
     /// Get the file object for an fd. Returns None if the fd doesn't exist or is closed.
     pub fn get(&self, fd: usize) -> Option<Arc<dyn File>> {
-        // TODO
-        todo!()
+        // 越界或已关闭都返回 None；返回的是一份新的 Arc 引用
+        self.entries.get(fd)?.clone()
     }
 
     /// Close an fd. Returns true on success, false if the fd doesn't exist or is already closed.
     pub fn close(&mut self, fd: usize) -> bool {
-        // TODO
-        todo!()
+        // take 掉 Arc 让引用计数减一；原本就是 None 说明该 fd 不存在
+        match self.entries.get_mut(fd) {
+            Some(slot) => slot.take().is_some(),
+            None => false,
+        }
     }
 
     /// Return the number of currently allocated fds (excluding closed ones)
     pub fn count(&self) -> usize {
-        // TODO
-        todo!()
+        self.entries.iter().filter(|slot| slot.is_some()).count()
     }
 }
 

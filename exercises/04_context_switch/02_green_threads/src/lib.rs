@@ -137,7 +137,20 @@ impl Scheduler {
     ///    `sp` must be 16-byte aligned (e.g. `(stack_top - 16) & !15` to leave headroom).
     /// 3. Push a `GreenThread` with this context, state `Ready`, and `entry` stored for the wrapper to call.
     pub fn spawn(&mut self, entry: extern "C" fn()) {
-        todo!("alloc stack, init ctx with ra=thread_wrapper and aligned sp, push GreenThread(Ready, entry)")
+        // 分配栈并算出对齐的栈顶（高地址）
+        let stack = vec![0u8; STACK_SIZE];
+        let stack_top = (stack.as_ptr() as usize + STACK_SIZE) & !15;
+        // 首次切换到这个线程时，ret 会跳到 thread_wrapper，由它去调用用户入口
+        let mut ctx = TaskContext::default();
+        ctx.ra = thread_wrapper as *const () as usize as u64;
+        // 留 16 字节余量并保持 16 字节对齐
+        ctx.sp = (stack_top - 16) as u64;
+        self.threads.push(GreenThread {
+            ctx,
+            state: ThreadState::Ready,
+            _stack: Some(stack),
+            entry: Some(entry),
+        });
     }
 
     /// Run the scheduler until all threads (except the main one) are `Finished`.
@@ -146,12 +159,55 @@ impl Scheduler {
     /// 2. Loop: if all threads in `threads[1..]` are `Finished`, break; otherwise call `schedule_next()` (which may switch away and later return).
     /// 3. Clear `SCHEDULER` when done.
     pub fn run(&mut self) {
-        todo!("set SCHEDULER to self, loop until threads[1..] all Finished, call schedule_next, then clear SCHEDULER")
+        // 之后统一通过裸指针访问调度器：切换走的线程会经由 yield_now/thread_finished
+        // 用同一个指针调用回来，避免与这里的 &mut self 交错借用
+        let self_ptr: *mut Scheduler = self;
+        unsafe {
+            SCHEDULER = self_ptr;
+            // 显式借用，避免对裸指针解引用做隐式 autoref
+            while !(&(*self_ptr).threads)[1..]
+                .iter()
+                .all(|thread| thread.state == ThreadState::Finished)
+            {
+                (*self_ptr).schedule_next();
+            }
+            SCHEDULER = std::ptr::null_mut();
+        }
     }
 
     /// Find the next ready thread (starting from `current + 1` round-robin), mark current as `Ready` (if not `Finished`), mark next as `Running`, set `CURRENT_THREAD_ENTRY` if the next thread has an entry, then switch to it.
     fn schedule_next(&mut self) {
-        todo!("round-robin find next Ready, set current Ready (if not Finished), next Running, CURRENT_THREAD_ENTRY, then switch_context")
+        // 轮转：从 current 的下一个开始找第一个 Ready 的线程（最后才会绕回 current）
+        let count = self.threads.len();
+        let mut next = None;
+        for i in 1..=count {
+            let idx = (self.current + i) % count;
+            if self.threads[idx].state == ThreadState::Ready {
+                next = Some(idx);
+                break;
+            }
+        }
+        // 没有别的可运行线程：保持当前线程继续运行
+        let next = match next {
+            Some(next) => next,
+            None => return,
+        };
+        let current = self.current;
+        // 当前线程若已结束就保持 Finished，否则标回 Ready 等待下次调度
+        if self.threads[current].state != ThreadState::Finished {
+            self.threads[current].state = ThreadState::Ready;
+        }
+        self.threads[next].state = ThreadState::Running;
+        // 新线程首次运行时由 thread_wrapper 读取并调用；恢复运行的老线程 entry 为 None
+        unsafe {
+            CURRENT_THREAD_ENTRY = self.threads[next].entry;
+        }
+        self.current = next;
+        let old_ctx = self.threads[current].ctx.as_mut_ptr();
+        let new_ctx = self.threads[next].ctx.as_ptr();
+        unsafe {
+            switch_context(&mut *old_ctx, &*new_ctx);
+        }
     }
 }
 

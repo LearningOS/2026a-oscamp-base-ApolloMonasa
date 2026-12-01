@@ -15,23 +15,52 @@ use tokio::sync::mpsc;
 ///
 /// Hint: Set channel capacity to items.len().max(1)
 pub async fn producer_consumer(items: Vec<String>) -> Vec<String> {
-    // TODO: Create channel with mpsc::channel
-    // TODO: Spawn producer task: iterate through items, send each one
-    // TODO: Spawn consumer task: loop recv until channel closes, collect results
-    // TODO: Wait for consumer to complete and return results
-    todo!()
+    let (tx, mut rx) = mpsc::channel::<String>(items.len().max(1));
+    // 生产者：逐个发送，任务结束时 tx 被 drop，通道随之关闭
+    let producer = tokio::spawn(async move {
+        for item in items {
+            tx.send(item).await.unwrap();
+        }
+    });
+    // 消费者：一直收到通道关闭（recv 返回 None）为止
+    let consumer = tokio::spawn(async move {
+        let mut received = Vec::new();
+        while let Some(item) = rx.recv().await {
+            received.push(item);
+        }
+        received
+    });
+    producer.await.unwrap();
+    consumer.await.unwrap()
 }
 
 /// Fan‑in pattern: multiple producers, one consumer.
 /// Create `n_producers` producers, each sending `"producer {id}: message"`.
 /// Consumer collects all messages, sorts them, and returns.
 pub async fn fan_in(n_producers: usize) -> Vec<String> {
-    // TODO: Create mpsc channel
-    // TODO: Spawn n_producers producer tasks
-    //       Each sends format!("producer {id}: message")
-    // TODO: Drop the original sender (important! otherwise channel won't close)
-    // TODO: Consumer loops receiving, collects and sorts
-    todo!()
+    let (tx, mut rx) = mpsc::channel::<String>(n_producers.max(1));
+    let mut producers = Vec::new();
+    for id in 0..n_producers {
+        let tx = tx.clone();
+        producers.push(tokio::spawn(async move {
+            tx.send(format!("producer {id}: message")).await.unwrap();
+        }));
+    }
+    // 原始 sender 必须显式 drop，否则通道永远不关闭、消费者永远等不到 None
+    drop(tx);
+    let consumer = tokio::spawn(async move {
+        let mut messages = Vec::new();
+        while let Some(message) = rx.recv().await {
+            messages.push(message);
+        }
+        messages
+    });
+    for producer in producers {
+        producer.await.unwrap();
+    }
+    let mut messages = consumer.await.unwrap();
+    messages.sort();
+    messages
 }
 
 #[cfg(test)]
